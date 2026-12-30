@@ -1,0 +1,50 @@
+# 検証1. ハエの重みと入出力を使った足し算の学習
+#
+# 検証条件。Notionの「検証1」のページの表と同じ値にする。
+# 「決定」は持ち主が決めた値。「仮決定」はClaudeが決めた値で、結果を見て変えてよい。
+
+[data]
+dataset = "MaleCNS v1.0"
+neurons = 166700            # 種類が付いているニューロン
+connections = 25582938      # そのニューロンどうしの接続
+
+[model]
+wiring = "fixed"                        # 決定：配線はハエのまま固定
+weights_init = "sign_times_synapses"    # 決定：重み = 符号 × シナプス数
+trainable = "weights"                   # 決定：学習で変えるのは重みだけ
+activation = "tanh"                     # 決定
+sensitivity_denominator = 150           # 仮決定：感度 = 1 / 150
+steps = 10                              # 決定：信号を流す回数
+
+[input]
+neurons = "olfactory_sensory"   # 決定：匂い（嗅覚）の感覚ニューロン 2,639個から選ぶ
+switches = 40                   # 決定：2つの数 × 2つの位 × 「0」〜「9」
+neurons_per_switch = 65         # 決定：合計 2,600個。39個は使わない
+drive = "hold_at_1"             # 決定：直接発火。流している間、活動を1に保つ
+assignment = "random"           # 仮決定：乱数で混ぜて、同じ数ずつ配る
+
+[output]
+neurons = "motor"               # 仮決定：運動ニューロン 815個から選ぶ
+groups = 22                     # 仮決定：百の位 2、十の位 10、一の位 10
+neurons_per_group = 37          # 仮決定：合計 814個。1個は使わない
+readout = "largest_group_mean_per_digit"   # 仮決定：位ごとに、活動の平均が一番大きいグループ
+assignment = "random"           # 仮決定
+
+[task]
+min_number = 0                  # 仮決定：2桁 + 2桁
+max_number = 99
+problems = 10000
+train = 7000                    # 仮決定
+valid = 1500
+test = 1500
+
+[training]
+loss = "cross_entropy_per_digit"   # 仮決定
+optimizer = "adam"                 # 仮決定
+learning_rate = 0.001              # 仮決定：1回に動かす量
+batch_size = 32                    # 仮決定：1回に入れる問題の数
+max_loops = 20                     # 仮決定：検証用の正解率が伸びなくなったら止める
+seed = 1                           # 仮決定
+
+[shuffle]
+method = "permute_receivers"    # 仮決定：接続の受け手だけを乱数で入れ替える

@@ -1,0 +1,14 @@
+[project]
+name = "fly-brain"
+version = "0.1.0"
+description = "ハエの脳の配線データを使ったネットワークの検証"
+requires-python = ">=3.12.16,<3.13"
+dependencies = [
+    "numpy>=2.6.0",
+    "pyarrow>=27.0.0",
+    "torch>=2.16.0",
+]
+
+[tool.uv]
+# Pythonは、pyenvに入っているもの（.python-version の版）を使う。uvには取らせない。
+python-preference = "only-system"

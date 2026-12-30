@@ -1,0 +1,27 @@
+# 公開リポジトリなので、作業用のメモは入れない（Notionのリンクなどが入っている）
+HANDOVER.md
+
+# 大きなファイルと、作り直せるものは入れない
+data/raw/*
+data/prepared/*
+experiments/*/results/**/weights/
+*.feather
+*.npz
+*.pt
+*.part
+*.tmp
+
+# 入力・出力の担当と問題の分け方の記録は、小さいので入れる
+!experiments/*/results/*/assignment.npz
+
+# 試しに動かしたときの記録は入れない
+experiments/*/results/*_trial/
+
+# Pythonの環境と、実行で出来るもの
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+
+# 空のフォルダを残すための印は入れる
+!.gitkeep
