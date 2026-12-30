@@ -1,6 +1,6 @@
 # 検証1. ハエの重みと入出力を使った足し算の学習
 #
-# 検証条件。Notionの「検証1」のページの表と同じ値にする。
+# 検証条件。同じフォルダの REPORT.md の表と同じ値にする。
 # 「決定」は持ち主が決めた値。「仮決定」はClaudeが決めた値で、結果を見て変えてよい。
 
 [data]
@@ -28,6 +28,7 @@ neurons = "motor"               # 仮決定：運動ニューロン 815個から
 groups = 22                     # 仮決定：百の位 2、十の位 10、一の位 10
 neurons_per_group = 37          # 仮決定：合計 814個。1個は使わない
 readout = "largest_group_mean_per_digit"   # 仮決定：位ごとに、活動の平均が一番大きいグループ
+readout_scale = 10.0            # 仮決定：誤差を計算するとき、グループの平均に掛ける数
 assignment = "random"           # 仮決定
 
 [task]
@@ -43,8 +44,17 @@ loss = "cross_entropy_per_digit"   # 仮決定
 optimizer = "adam"                 # 仮決定
 learning_rate = 0.001              # 仮決定：1回に動かす量
 batch_size = 32                    # 仮決定：1回に入れる問題の数
-max_loops = 20                     # 仮決定：検証用の正解率が伸びなくなったら止める
+max_loops = 20                     # 仮決定：ループの数の上限
+patience = 5                       # 仮決定：検証用の成績が5ループ続けて良くならなければ止める
 seed = 1                           # 仮決定
 
 [shuffle]
 method = "permute_receivers"    # 仮決定：接続の受け手だけを乱数で入れ替える
+
+# ここから下は、結果を変えない設定（計算のしかたと、記録のしかた）。
+[runtime]
+eval_batch_size = 64            # 成績を測るとき、1回に入れる問題の数
+save_every = 5                  # このループ数ごとに、重みを別の名前でも残す
+progress_every = 50             # この回数の直しごとに、途中経過を表示する
+matmul = "auto"                 # 掛け算の方法。auto / csr / index_add
+chunk = 8                       # 重みの傾きを計算するとき、1度に扱う問題の数
