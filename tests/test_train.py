@@ -10,11 +10,11 @@ import torch
 
 from flybrain.addition import TaskTensors, build_task
 from flybrain.network import Network, Wiring
-from flybrain.train import TrainSettings, log_columns, train, weight_change
+from flybrain.train import TrainSettings, best_from_log, log_columns, train, weight_change
 from helpers import small_connectome
 
 
-def make(seed: int = 1):
+def make(seed: int = 1, encoding: str = "one_hot"):
     c = small_connectome()
     task = build_task(
         c.olfactory_sensory_neurons(),
@@ -27,6 +27,7 @@ def make(seed: int = 1):
         n_valid=15,
         n_test=15,
         seed=seed,
+        encoding=encoding,
     )
     wiring = Wiring(c.pre, c.post, c.n_neurons)
     network = Network(wiring, c.initial_weights(), sensitivity=1 / 10, steps=4)
@@ -67,6 +68,17 @@ def test_training_writes_records_and_reduces_loss(tmp_path):
         assert (tmp_path / "weights" / name).exists()
 
 
+def test_training_runs_with_thermometer_input(tmp_path):
+    """個数分光らせる入れ方でも、学習と記録が動く。0 + 0（入力なし）が入っていても、数でない値が出ない。"""
+    network, tensors = make(encoding="thermometer")
+    assert int(tensors.switch_mask.sum(dim=1).min()) == 0 and int(tensors.switch_mask.sum(dim=1).max()) == 18
+    summary = train(network, tensors, settings(6), tmp_path, log=lambda _: None)
+    rows = read_log(tmp_path / "log.csv")
+    assert all(np.isfinite(float(r["valid_loss"])) for r in rows)
+    assert float(rows[-1]["train_loss"]) < float(rows[1]["train_loss"])
+    assert torch.isfinite(network.weights).all() and 0.0 <= summary["test"]["accuracy"] <= 1.0
+
+
 def test_resume_gives_the_same_result(tmp_path):
     network, tensors = make()
     train(network, tensors, settings(4), tmp_path / "straight", log=lambda _: None)
@@ -98,6 +110,45 @@ def test_early_stop(tmp_path):
     assert summary["loops_run"] == 2 and summary["stopped_early"] is True
     assert summary["best_loop"] == 0
     assert summary["weight_change_at_best"]["max_abs_change"] == 0.0
+
+
+def test_best_from_log_uses_validation_loss():
+    def row(loop, loss, accuracy):
+        return {"loop": str(loop), "valid_loss": str(loss), "valid_accuracy": str(accuracy)}
+
+    # 正解率はループ2が一番高いが、誤差はループ4まで下がっている。誤差で選ぶ。
+    rows = [row(0, 6.0, 0.00), row(1, 5.5, 0.01), row(2, 5.2, 0.03), row(3, 5.0, 0.02), row(4, 4.9, 0.02), row(5, 4.95, 0.02)]
+    best = best_from_log(rows)
+    assert best == {"best_loop": 4, "best_accuracy": 0.02, "best_loss": 4.9, "loops_without_improvement": 1}
+    assert best_from_log(rows[:1])["best_loop"] == 0
+
+
+def test_resume_recounts_the_best_loop(tmp_path):
+    """再開のとき、一番良かったループを記録から数え直して、その重みを best.pt に置き直す。"""
+    every_loop = TrainSettings(
+        learning_rate=0.02, batch_size=8, max_loops=2, patience=100, seed=1, eval_batch_size=16,
+        save_every=1, progress_every=0,
+    )
+    network, tensors = make()
+    train(network, tensors, every_loop, tmp_path, log=lambda _: None)
+    # 別の条件で選ばれていた、という状態を作る：best.pt を、学習の前の重みに戻す。
+    fresh, _ = make()
+    torch.save({"loop": 0, "weights": fresh.weights.detach().cpu()}, tmp_path / "weights" / "best.pt")
+
+    network, tensors = make()
+    longer = TrainSettings(
+        learning_rate=0.02, batch_size=8, max_loops=3, patience=100, seed=1, eval_batch_size=16,
+        save_every=1, progress_every=0,
+    )
+    summary = train(network, tensors, longer, tmp_path, resume=True, log=lambda _: None)
+    rows = read_log(tmp_path / "log.csv")
+    expected = best_from_log(rows)
+    assert summary["best_loop"] == expected["best_loop"]
+    best = torch.load(tmp_path / "weights" / "best.pt", weights_only=True)
+    assert best["loop"] == expected["best_loop"]
+    numbered = torch.load(tmp_path / "weights" / f"loop_{expected['best_loop']:03d}.pt", weights_only=True) if expected["best_loop"] else None
+    if numbered is not None:
+        assert torch.equal(best["weights"], numbered["weights"])
 
 
 def test_weight_change():

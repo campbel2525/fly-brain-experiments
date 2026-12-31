@@ -11,7 +11,7 @@ from flybrain.addition import TaskTensors, build_task, digits, group_sizes, n_pl
 N_NEURONS = 4000
 
 
-def make_task(seed: int = 1):
+def make_task(seed: int = 1, encoding: str = "one_hot"):
     return build_task(
         np.arange(0, 2639),
         np.arange(3000, 3815),
@@ -23,6 +23,7 @@ def make_task(seed: int = 1):
         n_valid=1500,
         n_test=1500,
         seed=seed,
+        encoding=encoding,
     )
 
 
@@ -112,3 +113,59 @@ def test_build_task_checks_sizes():
             np.arange(2639), np.arange(3000, 3815), min_number=0, max_number=99, neurons_per_switch=65,
             neurons_per_group=37, n_train=7000, n_valid=1500, n_test=1000, seed=1,
         )
+
+
+def test_one_hot_mask_is_the_same_as_before():
+    """入れ方を足す前の作り方（その数字のスイッチの担当を発火させる）と、同じ結果になる。"""
+    task = make_task()
+    tensors = TaskTensors(task, N_NEURONS, readout_scale=10.0)
+    everything = np.arange(task.n_problems)
+    mask = task.switch_mask(everything)
+    assert mask.shape == (10_000, 40) and (mask.sum(axis=1) == 4).all()
+    rows = np.repeat(everything, 4)
+    assert mask[rows, task.switches(everything).reshape(-1)].all()
+
+    problems = torch.as_tensor(np.random.default_rng(0).choice(task.n_problems, size=50, replace=False))
+    old = torch.zeros(N_NEURONS, 50, dtype=torch.bool)
+    neurons = torch.as_tensor(task.input_neurons)[torch.as_tensor(task.switches(problems.numpy()))]
+    old[neurons.reshape(50, -1).T, torch.arange(50)] = True
+    assert torch.equal(tensors.held(problems), old)
+
+
+def test_thermometer_lights_as_many_switches_as_the_digit():
+    task = make_task(encoding="thermometer")
+    assert np.array_equal(task.input_neurons, make_task().input_neurons)  # 担当は、入れ方によらず同じ
+
+    def lit(a: int, b: int) -> list[int]:
+        return np.flatnonzero(task.switch_mask(np.flatnonzero((task.a == a) & (task.b == b)))[0]).tolist()
+
+    # 15 + 7：十の位「1」は0番の1個、一の位「5」は10〜14番の5個、2つ目の十の位「0」はなし、一の位「7」は30〜36番。
+    assert lit(15, 7) == [0] + [10, 11, 12, 13, 14] + [30, 31, 32, 33, 34, 35, 36]
+    assert lit(0, 0) == []
+    assert lit(99, 99) == [s for s in range(40) if s % 10 != 9]
+
+    everything = np.arange(task.n_problems)
+    mask = task.switch_mask(everything)
+    digit_sum = task.a // 10 + task.a % 10 + task.b // 10 + task.b % 10
+    assert np.array_equal(mask.sum(axis=1), digit_sum)  # オンの数 ＝ 数字の合計
+    assert not mask[:, [9, 19, 29, 39]].any()  # 10個目のスイッチは使わない
+    # 近い数ほど重なる：5と6は5個が共通、5と9も5個が共通で、9のほうが4個多い。
+    five, six, nine = (task.switch_mask(np.flatnonzero((task.a == n) & (task.b == 0)))[0] for n in (5, 6, 9))
+    assert (five & six).sum() == 5 and six.sum() == 6 and (five & nine).sum() == 5 and nine.sum() == 9
+
+
+def test_thermometer_held_mask():
+    task = make_task(encoding="thermometer")
+    tensors = TaskTensors(task, N_NEURONS, readout_scale=10.0)
+    pick = [int(np.flatnonzero((task.a == a) & (task.b == b))[0]) for a, b in [(15, 7), (0, 0), (99, 99)]]
+    held = tensors.held(torch.tensor(pick))
+    assert held.sum(dim=0).tolist() == [13 * 65, 0, 36 * 65]
+    expected = np.sort(task.input_neurons[[0, 10, 11, 12, 13, 14, 30, 31, 32, 33, 34, 35, 36]].reshape(-1))
+    assert np.array_equal(np.flatnonzero(held[:, 0].numpy()), expected)
+    # 答えの読み方は、入れ方によらず同じ。
+    assert task.labels(np.array(pick)).tolist() == [[0, 2, 2], [0, 0, 0], [1, 9, 8]]
+
+
+def test_unknown_encoding_is_rejected():
+    with pytest.raises(ValueError):
+        make_task(encoding="binary")

@@ -1,0 +1,42 @@
+{
+  "loops_run": 20,
+  "updates": 4380,
+  "stopped_early": false,
+  "best_loop": 20,
+  "valid_accuracy_at_best": 0.49466666666666664,
+  "valid_loss_at_best": 2.250916763305664,
+  "test": {
+    "problems": 1500,
+    "loss": 2.2904824053446453,
+    "accuracy": 0.45266666666666666,
+    "place_accuracy": [
+      0.9753333333333334,
+      0.46066666666666667,
+      0.998
+    ],
+    "place_names": [
+      "hundreds",
+      "tens",
+      "ones"
+    ]
+  },
+  "test_seconds": 0.88,
+  "total_seconds": 2140.9,
+  "gpu_max_memory_mb": 3989.4,
+  "device": "cuda:0",
+  "problems": {
+    "train": 7000,
+    "valid": 1500,
+    "test": 1500
+  },
+  "weight_change_at_best": {
+    "mean_abs_change": 0.20961737859970553,
+    "rms_change": 0.26437933047985845,
+    "max_abs_change": 2.289276123046875,
+    "initial_rms": 12.441963807373595,
+    "rms_change_over_initial_rms": 0.021249003338458267,
+    "fraction_changed_by_more_than_1": 0.0003206433913102553,
+    "fraction_sign_flipped": 5.8554650759815e-05,
+    "correlation_with_initial": 0.9997726148281114
+  }
+}

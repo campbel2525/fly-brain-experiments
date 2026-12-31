@@ -8,9 +8,12 @@
     # 重みは直さずに、1回分の計算の時間とメモリを測る
     uv run python -I experiments/01_addition/run.py bench
 
-    # 学習する（GPUを使う）。本物の配線と、シャッフルした配線
+    # 学習する（GPUを使う）。本物の配線と、でたらめにつなぎ直した配線（shuffled）
     uv run python -I experiments/01_addition/run.py train --wiring real
     uv run python -I experiments/01_addition/run.py train --wiring shuffled
+
+    # 数字の入れ方を「個数分光らせる」に変えて動かす（どのコマンドにも付けられる）
+    uv run python -I experiments/01_addition/run.py train --wiring real --encoding thermometer
 
 条件は、同じフォルダの config.toml に書いてある。記録は results/ の下にできる。
 """
@@ -28,7 +31,7 @@ import numpy as np
 import torch
 
 from flybrain import data as fly_data
-from flybrain.addition import TaskTensors, build_task, group_sizes, n_places
+from flybrain.addition import ENCODINGS, TaskTensors, build_task, group_sizes, n_places
 from flybrain.network import Network, Wiring
 from flybrain.shuffle import shuffle_receivers
 from flybrain.train import TrainSettings, evaluate, train
@@ -64,7 +67,12 @@ def check_config(config: dict, connectome: fly_data.Connectome) -> None:
         raise SystemExit("config.toml を確かめてください:\n  " + "\n  ".join(problems))
 
 
-def build(config: dict, wiring_kind: str, device: str):
+def pick_encoding(args: argparse.Namespace, config: dict) -> str:
+    """数字の入れ方。コマンドで指定がなければ、config.toml の値（なければ one_hot）。"""
+    return args.encoding or config["input"].get("encoding", "one_hot")
+
+
+def build(config: dict, wiring_kind: str, device: str, encoding: str = "one_hot"):
     """データを読んで、配線・ネットワーク・問題を組み立てる。"""
     started = time.perf_counter()
     connectome = fly_data.load()
@@ -83,6 +91,7 @@ def build(config: dict, wiring_kind: str, device: str):
         n_valid=config["task"]["valid"],
         n_test=config["task"]["test"],
         seed=seed,
+        encoding=encoding,
     )
     if wiring_kind == "shuffled":
         connectome = shuffle_receivers(connectome, seed)
@@ -107,10 +116,15 @@ def build(config: dict, wiring_kind: str, device: str):
     tensors = TaskTensors(task, connectome.n_neurons, config["output"]["readout_scale"], device=device)
     print(
         f"準備：配線 {wiring_kind}、ニューロン {connectome.n_neurons:,} 個、接続 {connectome.n_connections:,} 本、"
-        f"装置 {device}、掛け算 {wiring.method}（{time.perf_counter() - started:.0f} 秒）",
+        f"装置 {device}、掛け算 {wiring.method}、入れ方 {encoding}（{time.perf_counter() - started:.0f} 秒）",
         flush=True,
     )
     return connectome, task, network, tensors
+
+
+def shown(path: Path) -> Path:
+    """表示や記録に書くときの場所。リポジトリの中なら、一番上のフォルダからの位置にする。"""
+    return path.relative_to(fly_data.REPO_ROOT) if path.is_relative_to(fly_data.REPO_ROOT) else path
 
 
 def pick_device(requested: str) -> str:
@@ -123,7 +137,7 @@ def command_check(args: argparse.Namespace) -> int:
     """学習なしで信号を流して、活動の広がり方と、出力ニューロンへの届き方を表示する。"""
     config = load_config()
     device = pick_device(args.device)
-    connectome, task, network, tensors = build(config, args.wiring, device)
+    connectome, task, network, tensors = build(config, args.wiring, device, pick_encoding(args, config))
     rng = np.random.default_rng(np.random.SeedSequence([int(config["training"]["seed"]), 4]))
     problems = np.sort(rng.choice(task.train, size=min(args.problems, len(task.train)), replace=False))
     batch = torch.as_tensor(problems, device=device)
@@ -135,7 +149,9 @@ def command_check(args: argparse.Namespace) -> int:
         states = network(held, return_all=True)
     seconds = time.perf_counter() - started
 
+    fired = held.sum(dim=0).float()
     print(f"\n問題 {len(problems)} 問を、学習なしで {network.steps} 回流した（{seconds:.1f} 秒）")
+    print(f"外から発火させた入力ニューロンの数：最小 {int(fired.min())}、平均 {float(fired.mean()):.0f}、最大 {int(fired.max())}")
     print("回  活動の大きさの平均  少しでも活動(>0.01)  張り付き(>0.99)  出力ニューロンの大きさの平均  出力の張り付き")
     for step, x in enumerate(states):
         size = x.abs()
@@ -163,7 +179,7 @@ def command_bench(args: argparse.Namespace) -> int:
     """重みは直さずに、1回分の計算（流す → 誤差 → 重みの傾き）の時間とメモリを測る。"""
     config = load_config()
     device = pick_device(args.device)
-    _, task, network, tensors = build(config, args.wiring, device)
+    _, task, network, tensors = build(config, args.wiring, device, pick_encoding(args, config))
     dev = torch.device(device)
     batch_size = config["training"]["batch_size"]
 
@@ -223,18 +239,33 @@ def command_train(args: argparse.Namespace) -> int:
         progress_every=runtime.get("progress_every", 50),
     )
     limited = args.limit_train is not None or args.limit_eval is not None or args.max_loops is not None
-    default_name = args.wiring + ("_trial" if limited else "")
+    encoding = pick_encoding(args, config)
+    # 記録のフォルダ：1個だけ光らせる入れ方は real / shuffled。ほかの入れ方は、名前の後ろに入れ方を付ける。
+    default_name = args.wiring + ("" if encoding == "one_hot" else f"_{encoding}") + ("_trial" if limited else "")
     out_dir = (HERE / "results" / (args.name or default_name)).resolve()
     if (out_dir / "log.csv").exists() and not (args.resume or args.overwrite):
-        raise SystemExit(f"{out_dir} に、前の記録があります。続きなら --resume、やり直すなら --overwrite を付けてください。")
+        raise SystemExit(f"{shown(out_dir)} に、前の記録があります。続きなら --resume、やり直すなら --overwrite を付けてください。")
 
-    connectome, task, network, tensors = build(config, args.wiring, device)
+    if args.resume and (out_dir / "assignment.npz").exists():
+        # 前の記録と、入れ方が食い違ったまま続きを動かさない。入れ方の記録がない古い記録は one_hot。
+        with np.load(out_dir / "assignment.npz") as previous:
+            before = str(previous["encoding"]) if "encoding" in previous.files else "one_hot"
+        if before != encoding:
+            raise SystemExit(f"{shown(out_dir)} の記録は入れ方 {before} で作られています。いまの指定は {encoding} です。")
+
+    connectome, task, network, tensors = build(config, args.wiring, device, encoding)
     train_problems = task.train if args.limit_train is None else task.train[: args.limit_train]
     valid_problems = task.valid if args.limit_eval is None else task.valid[: args.limit_eval]
     test_problems = task.test if args.limit_eval is None else task.test[: args.limit_eval]
 
     out_dir.mkdir(parents=True, exist_ok=True)
+    shown_dir = shown(out_dir)
     shutil.copyfile(CONFIG_PATH, out_dir / "config_used.toml")
+    with open(out_dir / "config_used.toml", "a", encoding="utf-8") as handle:
+        handle.write(
+            "\n# この実行で実際に使った値。上の [input] encoding と [training] max_loops より、こちらが優先。\n"
+            f'[run]\nwiring = "{args.wiring}"\nencoding = "{encoding}"\nmax_loops = {settings.max_loops}\n'
+        )
     np.savez(
         out_dir / "assignment.npz",
         input_neurons=task.input_neurons,
@@ -246,10 +277,11 @@ def command_train(args: argparse.Namespace) -> int:
         test=test_problems,
         a=task.a,
         b=task.b,
+        encoding=np.array(encoding),
     )
     print(
         f"学習：学習用 {len(train_problems):,} 問、検証用 {len(valid_problems):,} 問、テスト用 {len(test_problems):,} 問、"
-        f"最大 {settings.max_loops} ループ。記録は {out_dir}",
+        f"最大 {settings.max_loops} ループ。記録は {shown_dir}",
         flush=True,
     )
     train(
@@ -270,7 +302,7 @@ def command_evaluate(args: argparse.Namespace) -> int:
     """保存してある重みで、テスト用の問題を解かせる。"""
     config = load_config()
     device = pick_device(args.device)
-    _, task, network, tensors = build(config, args.wiring, device)
+    _, task, network, tensors = build(config, args.wiring, device, pick_encoding(args, config))
     saved = torch.load(args.weights, map_location=device, weights_only=True)
     with torch.no_grad():
         network.weights.copy_(saved["weights"].to(device))
@@ -287,17 +319,20 @@ def main(argv: list[str] | None = None) -> int:
     check.add_argument("--wiring", choices=["real", "shuffled"], default="real")
     check.add_argument("--device", choices=["cpu", "cuda"], default="cpu")
     check.add_argument("--problems", type=int, default=32)
+    check.add_argument("--encoding", choices=list(ENCODINGS), help="数字の入れ方。one_hot：1個だけ光らせる。thermometer：個数分光らせる")
     check.set_defaults(run=command_check)
 
     bench = commands.add_parser("bench", help="重みは直さずに、1回分の計算の時間とメモリを測る")
     bench.add_argument("--wiring", choices=["real", "shuffled"], default="real")
     bench.add_argument("--device", choices=["cpu", "cuda"], default="cuda")
     bench.add_argument("--repeats", type=int, default=3)
+    bench.add_argument("--encoding", choices=list(ENCODINGS), help="数字の入れ方。one_hot：1個だけ光らせる。thermometer：個数分光らせる")
     bench.set_defaults(run=command_bench)
 
     training = commands.add_parser("train", help="学習する")
     training.add_argument("--wiring", choices=["real", "shuffled"], required=True)
     training.add_argument("--device", choices=["cpu", "cuda"], default="cuda")
+    training.add_argument("--encoding", choices=list(ENCODINGS), help="数字の入れ方。one_hot：1個だけ光らせる。thermometer：個数分光らせる")
     training.add_argument("--name", help="記録を置くフォルダの名前（results/ の下）")
     training.add_argument("--resume", action="store_true", help="前の記録の続きから始める")
     training.add_argument("--overwrite", action="store_true", help="前の記録を消して、やり直す")
@@ -309,6 +344,7 @@ def main(argv: list[str] | None = None) -> int:
     evaluation = commands.add_parser("evaluate", help="保存した重みで、テスト用の問題を解かせる")
     evaluation.add_argument("--wiring", choices=["real", "shuffled"], required=True)
     evaluation.add_argument("--weights", type=Path, required=True)
+    evaluation.add_argument("--encoding", choices=list(ENCODINGS), help="数字の入れ方。one_hot：1個だけ光らせる。thermometer：個数分光らせる")
     evaluation.add_argument("--device", choices=["cpu", "cuda"], default="cuda")
     evaluation.set_defaults(run=command_evaluate)
 

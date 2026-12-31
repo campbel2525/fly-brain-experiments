@@ -1,7 +1,10 @@
 """足し算の問題。数字の入れ方（スイッチ）と、答えの読み方（グループ）。
 
-入れ方: 数字を位ごとに分け、位ごとに「0」〜「9」の10個のスイッチを用意する。
-        その位の数字のスイッチだけをオンにして、担当の入力ニューロンを発火させる。
+入れ方: 数字を位ごとに分け、位ごとに10個のスイッチを用意する。
+        オンにしたスイッチの、担当の入力ニューロンを発火させる。オンにする決まりは2通り。
+        - one_hot（1個だけ光らせる）: その位の数字のスイッチ1個だけをオンにする。
+        - thermometer（個数分光らせる）: 数字がNなら、端からN個をオンにする。0なら1個もオンにしない。
+          数字は9までなので、10個目は使わない。近い数ほど、発火するニューロンが重なる。
 読み方: 答えを位ごとに分け、位ごとに数字のグループを用意する。
         活動の平均が一番大きいグループの数字を、その位の答えとする。
 """
@@ -13,6 +16,8 @@ import dataclasses
 import numpy as np
 import torch
 import torch.nn.functional as F
+
+ENCODINGS = ("one_hot", "thermometer")
 
 
 def n_places(number: int) -> int:
@@ -49,6 +54,7 @@ class AdditionTask:
     test: np.ndarray  # テスト用の問題の番号
     input_neurons: np.ndarray  # [スイッチの数, 1スイッチあたりの数] ニューロンの番号
     output_neurons: np.ndarray  # [グループの数, 1グループあたりの数] ニューロンの番号
+    encoding: str = "one_hot"  # 数字の入れ方。one_hot（1個だけ光らせる）か thermometer（個数分光らせる）
 
     @property
     def input_places(self) -> int:
@@ -63,9 +69,10 @@ class AdditionTask:
         return int(self.a.shape[0])
 
     def switches(self, problems: np.ndarray) -> np.ndarray:
-        """問題ごとに、オンになるスイッチの番号。形は [問題の数, 2 × 桁の数]。
+        """問題ごとに、その数字のスイッチの番号。形は [問題の数, 2 × 桁の数]。
 
         スイッチの番号 = 何番目の数か × (桁の数 × 10) + 何番目の位か × 10 + 数字
+        one_hot では、これがそのままオンになるスイッチ。
         """
         places = self.input_places
         per_number = places * 10
@@ -73,6 +80,21 @@ class AdditionTask:
         first = digits(self.a[problems], places) + offsets
         second = digits(self.b[problems], places) + offsets + per_number
         return np.concatenate([first, second], axis=1)
+
+    def switch_mask(self, problems: np.ndarray) -> np.ndarray:
+        """問題ごとに、どのスイッチがオンか。形は [問題の数, スイッチの数] の真偽。"""
+        problems = np.atleast_1d(np.asarray(problems))
+        places = self.input_places
+        # [問題の数, 2 × 桁の数] の数字。並びは、1つ目の数の上の位から、2つ目の数の下の位まで。
+        both = np.concatenate([digits(self.a[problems], places), digits(self.b[problems], places)], axis=1)
+        position = np.arange(10)  # 位の中での、スイッチの番号
+        if self.encoding == "one_hot":
+            on = position == both[:, :, None]
+        elif self.encoding == "thermometer":
+            on = position < both[:, :, None]
+        else:
+            raise ValueError(f"知らない入れ方: {self.encoding}")
+        return on.reshape(problems.shape[0], -1)
 
     def labels(self, problems: np.ndarray) -> np.ndarray:
         """問題ごとの、答えの位ごとの数字。上の位が先。"""
@@ -91,6 +113,7 @@ def build_task(
     n_valid: int,
     n_test: int,
     seed: int,
+    encoding: str = "one_hot",
 ) -> AdditionTask:
     """問題を作って3つに分け、入力・出力の担当ニューロンを乱数で決める。
 
@@ -98,6 +121,8 @@ def build_task(
     """
     if min_number != 0:
         raise ValueError("今は、0から始まる範囲だけを扱う")
+    if encoding not in ENCODINGS:
+        raise ValueError(f"知らない入れ方: {encoding}（使えるのは {', '.join(ENCODINGS)}）")
     input_seq, output_seq, split_seq = np.random.SeedSequence([int(seed), 1]).spawn(3)
 
     n_switches = 2 * n_places(max_number) * 10
@@ -131,6 +156,7 @@ def build_task(
         test=np.sort(order[n_train + n_valid :]),
         input_neurons=input_neurons,
         output_neurons=output_neurons,
+        encoding=encoding,
     )
 
 
@@ -143,7 +169,7 @@ class TaskTensors:
         self.readout_scale = float(readout_scale)
         self.device = torch.device(device)
         everything = np.arange(task.n_problems)
-        self.switches = torch.as_tensor(task.switches(everything), device=self.device)  # [P, S]
+        self.switch_mask = torch.as_tensor(task.switch_mask(everything), device=self.device)  # [P, スイッチの数] 真偽
         self.labels = torch.as_tensor(task.labels(everything), device=self.device)  # [P, 位の数]
         self.input_neurons = torch.as_tensor(task.input_neurons, dtype=torch.int64, device=self.device)
         self.output_neurons = torch.as_tensor(task.output_neurons, dtype=torch.int64, device=self.device)
@@ -152,10 +178,11 @@ class TaskTensors:
     def held(self, problems: torch.Tensor) -> torch.Tensor:
         """外から発火させるニューロン。形は [ニューロンの数, 問題の数] の真偽。"""
         problems = problems.to(self.device)
-        neurons = self.input_neurons[self.switches[problems]]  # [B, S, 1スイッチあたりの数]
-        neurons = neurons.reshape(problems.shape[0], -1).T  # [発火させる数, B]
+        on = self.switch_mask[problems]  # [B, スイッチの数]
+        per_switch = self.input_neurons.shape[1]
         mask = torch.zeros(self.n_neurons, problems.shape[0], dtype=torch.bool, device=self.device)
-        mask[neurons, torch.arange(problems.shape[0], device=self.device)] = True
+        # スイッチごとのオン・オフを、担当のニューロンに広げる。1個のニューロンが入るスイッチは1つだけ。
+        mask[self.input_neurons.reshape(-1)] = on.T.repeat_interleave(per_switch, dim=0)
         return mask
 
     def group_means(self, x: torch.Tensor) -> torch.Tensor:

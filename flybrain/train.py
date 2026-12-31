@@ -24,7 +24,7 @@ class TrainSettings:
     learning_rate: float  # 1回に動かす量
     batch_size: int  # 1回に入れる問題の数
     max_loops: int  # ループの数の上限
-    patience: int  # 検証用の成績が、この回数続けて良くならなければ止める
+    patience: int  # 検証用の誤差が、この回数続けて下がらなければ止める
     seed: int
     eval_batch_size: int = 64
     save_every: int = 5  # このループ数ごとに、重みを別の名前でも残す
@@ -123,9 +123,29 @@ def _save(obj, path: Path) -> None:
     temporary.replace(path)
 
 
-def _is_better(accuracy: float, loss: float, best_accuracy: float, best_loss: float) -> bool:
-    """正解率が上がったか、正解率が同じで誤差が下がったら「良くなった」とする。"""
-    return accuracy > best_accuracy or (accuracy == best_accuracy and loss < best_loss)
+def _is_better(loss: float, best_loss: float) -> bool:
+    """検証用の誤差が下がったら「良くなった」とする。
+
+    正解率では判定しない。正解率が低いうちは、たまたまの上下で判定が決まってしまうため。
+    """
+    return loss < best_loss
+
+
+def best_from_log(rows: list[dict]) -> dict:
+    """記録（log.csv の行）から、どのループが一番良かったかを数え直す。"""
+    best = {"best_loop": 0, "best_accuracy": -1.0, "best_loss": float("inf"), "loops_without_improvement": 0}
+    for row in rows:
+        loop, loss = int(row["loop"]), float(row["valid_loss"])
+        if loop == 0 or _is_better(loss, best["best_loss"]):
+            best = {
+                "best_loop": loop,
+                "best_accuracy": float(row["valid_accuracy"]),
+                "best_loss": loss,
+                "loops_without_improvement": 0,
+            }
+        else:
+            best["loops_without_improvement"] += 1
+    return best
 
 
 def train(
@@ -206,7 +226,19 @@ def train(
             network.weights.copy_(saved["weights"].to(device))
         optimizer.load_state_dict(saved["optimizer"])
         state.update(saved["state"])
-        log(f"再開：ループ {state['loop']} の続きから")
+        # 一番良かったループを、記録から数え直す（止める条件を変えたあとに再開しても、食い違わないように）。
+        with open(log_path, newline="", encoding="utf-8") as handle:
+            rows = [row for row in csv.DictReader(handle) if int(row["loop"]) <= state["loop"]]
+        state.update(best_from_log(rows))
+        if torch.load(best_path, map_location="cpu", weights_only=True)["loop"] != state["best_loop"]:
+            numbered = weights_dir / f"loop_{state['best_loop']:03d}.pt"
+            if state["best_loop"] == state["loop"]:
+                _save({"loop": state["loop"], "weights": network.weights.detach().cpu()}, best_path)
+            elif numbered.exists():
+                _save(torch.load(numbered, map_location="cpu", weights_only=True), best_path)
+            else:
+                raise RuntimeError(f"一番良かったループ {state['best_loop']} の重みが残っていない")
+        log(f"再開：ループ {state['loop']} の続きから（これまでの最良はループ {state['best_loop']}）")
     else:
         with open(log_path, "w", newline="", encoding="utf-8") as handle:
             csv.DictWriter(handle, fieldnames=columns).writeheader()
@@ -259,9 +291,7 @@ def train(
 
         state["loop"] = loop
         state["total_seconds"] += train_seconds + eval_seconds
-        improved = _is_better(
-            valid_result["accuracy"], valid_result["loss"], state["best_accuracy"], state["best_loss"]
-        )
+        improved = _is_better(valid_result["loss"], state["best_loss"])
         if improved:
             state["best_loop"] = loop
             state["best_accuracy"], state["best_loss"] = valid_result["accuracy"], valid_result["loss"]
@@ -280,7 +310,7 @@ def train(
         )
     stopped_early = state["loop"] < settings.max_loops
 
-    # 最後に、検証用の成績が一番良かったときの重みで、テスト用の問題を解かせる。
+    # 最後に、検証用の誤差が一番小さかったときの重みで、テスト用の問題を解かせる。
     best = torch.load(best_path, map_location=device, weights_only=True)
     with torch.no_grad():
         network.weights.copy_(best["weights"].to(device))

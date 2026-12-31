@@ -22,6 +22,7 @@ switches = 40                   # 決定：2つの数 × 2つの位 × 「0」�
 neurons_per_switch = 65         # 決定：合計 2,600個。39個は使わない
 drive = "hold_at_1"             # 決定：直接発火。流している間、活動を1に保つ
 assignment = "random"           # 仮決定：乱数で混ぜて、同じ数ずつ配る
+encoding = "one_hot"            # 決定：その数字のスイッチ1個だけを光らせる。追加の検証では、実行のときに --encoding thermometer を付けて「個数分光らせる」に切り替える
 
 [output]
 neurons = "motor"               # 仮決定：運動ニューロン 815個から選ぶ
@@ -44,8 +45,8 @@ loss = "cross_entropy_per_digit"   # 仮決定
 optimizer = "adam"                 # 仮決定
 learning_rate = 0.001              # 仮決定：1回に動かす量
 batch_size = 32                    # 仮決定：1回に入れる問題の数
-max_loops = 20                     # 仮決定：ループの数の上限
-patience = 5                       # 仮決定：検証用の成績が5ループ続けて良くならなければ止める
+max_loops = 1000                   # ループの数の上限。1回目は20、2026-12-31に続きから100まで。そのあと本物の配線だけ、上限を1000にして続きを動かし、187ループで手で止めた
+patience = 5                       # 仮決定：検証用の誤差が5ループ続けて下がらなければ止める
 seed = 1                           # 仮決定
 
 [shuffle]

@@ -14,6 +14,9 @@ experiments/*/results/**/weights/
 # 入力・出力の担当と問題の分け方の記録は、小さいので入れる
 !experiments/*/results/*/assignment.npz
 
+# 画面に出た文字の控えは入れない（手元のフォルダの場所が書かれている。同じ数字は log.csv にある）
+experiments/*/results/*/console.log
+
 # 試しに動かしたときの記録は入れない
 experiments/*/results/*_trial/
 

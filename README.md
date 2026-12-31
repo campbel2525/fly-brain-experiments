@@ -2,7 +2,7 @@
 
 ハエの脳の配線データ（MaleCNS v1.0）を使ったネットワークで行う検証のプログラムを、まとめる場所。
 
-状態（2026-12-30）：検証1のプログラムを作り、データを取得して、学習なしで動くことを確かめた。学習は未実行。
+状態（2026-12-31）：検証1を実行した。テストの正解率（答えがまるごと合った割合）は、100ループで、本物の配線が27.2%、でたらめにつなぎ直した配線が88.5%。本物の配線は、187ループで77.5%になった。数字の入れ方を変える追加の検証（個数分光らせる）は、プログラムと確認までで、学習はまだ。詳しくは `experiments/01_addition/REPORT.md`。
 
 ## このリポジトリは公開（public）
 
@@ -52,9 +52,12 @@ uv run python -I experiments/01_addition/run.py check
 # 6. 検証1：重みは直さずに、1回分の計算の時間とメモリを測る（GPU）
 uv run python -I experiments/01_addition/run.py bench
 
-# 7. 検証1：学習する（GPU）。本物の配線と、シャッフルした配線
+# 7. 検証1：学習する（GPU）。本物の配線と、でたらめにつなぎ直した配線（shuffled）。途中で止まったら、--resume を付けて続きから
 uv run python -I experiments/01_addition/run.py train --wiring real
 uv run python -I experiments/01_addition/run.py train --wiring shuffled
+
+# 8. 数字の入れ方を「個数分光らせる」（thermometer）に変えて動かす。記録は results/real_thermometer/ のように、別のフォルダになる
+uv run python -I experiments/01_addition/run.py train --wiring real --encoding thermometer
 ```
 
 - 学習の記録は `experiments/01_addition/results/real/` と `results/shuffled/` にできる。
@@ -81,14 +84,14 @@ uv run python -I experiments/01_addition/run.py train --wiring shuffled
 | `data.py` | データの取得と準備。使うニューロンと接続を取り出し、符号を決める |
 | `network.py` | 信号の流し方。配線は固定で、接続ごとの重みだけが変わる |
 | `addition.py` | 足し算の問題。数字の入れ方（スイッチ）と、答えの読み方（グループ） |
-| `shuffle.py` | シャッフルした配線の作り方 |
+| `shuffle.py` | でたらめにつなぎ直した配線（`shuffled`）の作り方 |
 | `train.py` | 学習と記録 |
 
 ## 検証
 
 | フォルダ | 検証 | 状態 |
 | --- | --- | --- |
-| `experiments/01_addition/` | 検証1. ハエの重みと入出力を使った足し算の学習 | プログラムを作った。学習は未実行 |
+| `experiments/01_addition/` | 検証1. ハエの重みと入出力を使った足し算の学習 | 本物の配線を187ループ、つなぎ直した配線を100ループまで実行した（2026-12-31） |
 
 検証1つにつき、フォルダ1つ。中には次の4つを置く。
 
